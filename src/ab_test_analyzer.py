@@ -33,8 +33,8 @@ class ABTestAnalyzer:
 
     Usage:
         analyzer = ABTestAnalyzer.from_csv("data/")
-        report = analyzer.run()
-        print(report.summary())
+        print(analyzer.calculate_ltv())
+        print(analyzer.test_significance())
     """
 
     def __init__(
@@ -62,10 +62,10 @@ class ABTestAnalyzer:
 
     def aa_test(self) -> dict:
         """
-        Validate group balance before analysis.
+        Screen age and initial balance for baseline differences.
 
-        Returns dict with p-values for age, balance, deposit rate.
-        If any p-value < 0.05, groups are imbalanced → experiment is invalid.
+        Deposit status is observed after assignment and reported separately
+        as a descriptive comparison.
         """
         from scipy import stats
 
@@ -88,7 +88,7 @@ class ABTestAnalyzer:
             "age_pvalue": round(p_age, 4),
             "balance_pvalue": round(p_bal, 4),
             "deposit_pvalue": round(p_dep, 4),
-            "is_valid": all(p > ALPHA for p in [p_age, p_bal, p_dep])
+            "is_valid": all(p > ALPHA for p in [p_age, p_bal])
         }
         logger.info("A/A test: %s", result)
         return result
@@ -101,12 +101,24 @@ class ABTestAnalyzer:
 
         LTV = Subscription Revenue + Commission Revenue
         """
+        window = self.users[["user_id", "registration_date"]].assign(
+            window_end=self.users["registration_date"] + pd.DateOffset(months=6)
+        )
+
+        def within_window(events, date_column):
+            dated = events.merge(window, on="user_id", how="inner", validate="many_to_one")
+            return dated[
+                dated[date_column].ge(dated["registration_date"])
+                & dated[date_column].lt(dated["window_end"])
+            ]
+
+        paid = self.subscriptions[self.subscriptions["payment_status"].eq("success")]
         sub_rev = (
-            self.subscriptions.groupby("user_id").size()
+            within_window(paid, "payment_date").groupby("user_id").size()
             .mul(SUBSCRIPTION_PRICE).rename("sub_revenue")
         )
         comm_rev = (
-            self.trades.groupby("user_id")["commission_usd"]
+            within_window(self.trades, "trade_date").groupby("user_id")["commission_usd"]
             .sum().rename("comm_revenue")
         )
         ltv = (
@@ -126,8 +138,7 @@ class ABTestAnalyzer:
         """
         Test if LTV difference is statistically significant.
 
-        Automatically selects t-test or Mann-Whitney based on normality check.
-        Also computes bootstrap CI as robustness check.
+        Compares mean LTV with Welch's test and reports a bootstrap interval.
         """
         if self._ltv is None:
             self.calculate_ltv()
@@ -135,12 +146,8 @@ class ABTestAnalyzer:
         ltv_a = self._ltv[self._ltv["group_name"] == "A"]["ltv"]
         ltv_b = self._ltv[self._ltv["group_name"] == "B"]["ltv"]
 
-        # Normality check → pick test
         norm = check_normality(ltv_a)
-        if norm["is_normal"]:
-            result = two_sample_ttest(ltv_a, ltv_b)
-        else:
-            result = mann_whitney_test(ltv_a, ltv_b)
+        result = two_sample_ttest(ltv_a, ltv_b)
 
         # Bootstrap as additional validation
         bootstrap = bootstrap_mean_diff(ltv_a, ltv_b)
@@ -172,10 +179,15 @@ class ABTestAnalyzer:
             bins=[17, 25, 35, 100],
             labels=["18-25", "26-35", "36+"]
         )
-        df["deposited"] = df["first_deposit_date"].notna().astype(int)
+        registration = self.users.set_index("user_id").loc[df["user_id"], "registration_date"]
+        registration = registration.reset_index(drop=True)
+        deposit = df["first_deposit_date"].reset_index(drop=True)
+        df["deposited"] = (
+            deposit.ge(registration) & deposit.lt(registration + pd.Timedelta(days=30))
+        ).astype(int).to_numpy()
 
         return (
-            df.groupby(["group_name", "age_group", "deposited"])["ltv"]
+            df.groupby(["group_name", "age_group", "deposited"], observed=True)["ltv"]
             .agg(["mean", "median", "count"])
             .rename(columns={"mean": "avg_ltv", "median": "median_ltv", "count": "users"})
             .reset_index()

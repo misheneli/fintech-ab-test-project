@@ -52,12 +52,10 @@ def two_sample_ttest(
     alpha: float = 0.05,
 ) -> TestResult:
     """
-    Independent two-sample t-test (two-tailed).
+    Welch's independent two-sample t-test (two-tailed).
 
     H0: mean(control) == mean(treatment)
     H1: mean(control) != mean(treatment)
-
-    Use when both groups are normally distributed (verified by check_normality).
 
     Args:
         control: LTV values for Group A
@@ -73,12 +71,14 @@ def two_sample_ttest(
         >>> print(result.interpretation)
         'Difference is NOT statistically significant (p=0.6700), with negligible effect size (d=0.040)'
     """
-    t_stat, p_value = stats.ttest_ind(control, treatment)
+    test = stats.ttest_ind(treatment, control, equal_var=False)
+    t_stat, p_value = test.statistic, test.pvalue
     d = cohens_d(control, treatment)
-    ci = confidence_interval_for_diff(control, treatment)
+    interval = test.confidence_interval(confidence_level=1 - alpha)
+    ci = (float(interval.low), float(interval.high))
 
     return TestResult(
-        test_name="Two-sample t-test (two-tailed)",
+        test_name="Welch's t-test (two-tailed)",
         statistic=float(t_stat),
         p_value=float(p_value),
         is_significant=bool(p_value < alpha),

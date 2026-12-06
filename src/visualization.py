@@ -26,8 +26,8 @@ sns.set_theme(style="whitegrid", palette="muted")
 def plot_conversion_rate(
     control_rate: float,
     treatment_rate: float,
-    ci_control: tuple[float, float] = (0.0, 0.0),
-    ci_treatment: tuple[float, float] = (0.0, 0.0),
+    ci_control: Optional[tuple[float, float]] = None,
+    ci_treatment: Optional[tuple[float, float]] = None,
     save_path: Optional[Path] = None,
 ) -> plt.Figure:
     """
@@ -51,19 +51,14 @@ def plot_conversion_rate(
     bars = ax.bar(groups, [r * 100 for r in rates], color=colors, width=0.5, zorder=3)
     
     # Error bars from CI
-    yerr_lower = [
-        (control_rate - ci_control[0]) * 100,
-        (treatment_rate - ci_treatment[0]) * 100,
-    ]
-    yerr_upper = [
-        (ci_control[1] - control_rate) * 100,
-        (ci_treatment[1] - treatment_rate) * 100,
-    ]
-    ax.errorbar(
-        groups, [r * 100 for r in rates],
-        yerr=[yerr_lower, yerr_upper],
-        fmt="none", color="black", capsize=6, linewidth=2
-    )
+    for position, (rate, interval) in enumerate(zip(rates, (ci_control, ci_treatment))):
+        if interval is not None:
+            lower, upper = interval
+            ax.errorbar(
+                position, rate * 100,
+                yerr=[[(rate - lower) * 100], [(upper - rate) * 100]],
+                fmt="none", color="black", capsize=6, linewidth=2,
+            )
     
     # Value labels on bars
     for bar, rate in zip(bars, rates):
@@ -75,14 +70,15 @@ def plot_conversion_rate(
         )
     
     # Lift annotation
-    lift = (treatment_rate - control_rate) / control_rate * 100
-    ax.annotate(
-        f"Lift: {lift:+.1f}%",
-        xy=(1, treatment_rate * 100),
-        xytext=(0.5, max(rates) * 100 * 1.15),
-        fontsize=11, color=PALETTE["highlight"], fontweight="bold",
-        arrowprops=dict(arrowstyle="->", color=PALETTE["highlight"])
-    )
+    if control_rate > 0:
+        lift = (treatment_rate - control_rate) / control_rate * 100
+        ax.annotate(
+            f"Lift: {lift:+.1f}%",
+            xy=(1, treatment_rate * 100),
+            xytext=(0.5, max(rates) * 100 * 1.15),
+            fontsize=11, color=PALETTE["highlight"], fontweight="bold",
+            arrowprops=dict(arrowstyle="->", color=PALETTE["highlight"]),
+        )
     
     ax.yaxis.set_major_formatter(mtick.PercentFormatter())
     ax.set_title("Conversion Rate by Group (with 95% CI)", fontsize=14, pad=15)
@@ -189,7 +185,7 @@ def plot_segment_heatmap(
         save_path: Optional export path
     """
     pivot = segment_df.pivot_table(values=metric, index="age_group", columns="deposited", aggfunc="mean")
-    pivot.columns = ["No Deposit", "Made Deposit"]
+    pivot = pivot.rename(columns={0: "No Deposit", 1: "Made Deposit"})
     
     fig, ax = plt.subplots(figsize=(8, 5))
     sns.heatmap(pivot, annot=True, fmt=".2f", cmap="YlGnBu", ax=ax, cbar_kws={"label": f"Avg {metric.upper()} ($)"})
